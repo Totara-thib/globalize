@@ -103,6 +103,56 @@ class OrderTest < Minitest::Spec
       assert_equal %w(aaa bbb), Task.order(:name).pluck(:name)
     end
 
+    it "counts an ordered relation" do
+      with_locale(:it) { @first_product.update!(name: 'primo') }
+
+      assert_equal 2, Product.order(:name).count
+      assert_equal 2, Product.distinct.order(:name).count
+      assert_equal 1, Product.order(:name).limit(1).count
+      assert_equal 1, Product.order(:name).where(name: 'first').count
+      assert_equal 1, Product.where(name: 'first').order(:name).count
+      assert_equal 2, Product.order(:name).scoping { Product.count }
+    end
+
+    it "selects the translated column under its own name" do
+      product = Product.order(:name).first
+
+      assert_empty product.attributes.keys - Product.column_names - Product.translated_attribute_names.map(&:to_s)
+      assert_equal 'first', product.name
+    end
+
+    it "selects the translated column once when ordered by it twice" do
+      assert_equal 2, Product.order(:name).order(name: :desc).select_values.size
+    end
+
+    it "orders by a translation in a hyphenated fallback locale" do
+      I18n.fallbacks = ::I18n::Locale::Fallbacks.new
+      I18n.fallbacks.map('en' => ['de-DE'])
+      german = with_locale(:'de-DE') { Product.create!(name: 'aaa') }
+
+      assert_equal [german, @first_product], Product.order(:name).to_a
+      assert_equal %w(aaa first), Product.order(:name).pluck(:name)
+    end
+
+    it "plucks typed translated columns as their types" do
+      published_at = Time.utc(2026, 1, 2, 3, 4, 5)
+      post = with_locale(:it) { Post.create!(title: 'titolo', published: true, published_at:) }
+      typed = with_locale(:it) { TypedPost.create!(code: 'abc', rating: 3) }
+
+      assert_equal [[true, published_at]], Post.where(id: post.id).pluck(:published, :published_at)
+      assert_equal [['abc', 3]], TypedPost.where(id: typed.id).pluck(:code, :rating)
+    end
+
+    it "orders and plucks typed translated columns when blank translations fall back" do
+      Post.fallbacks_for_empty_translations = true
+      post = with_locale(:it) { Post.create!(title: 'titolo', published: true, published_at: Time.utc(2026, 1, 2)) }
+
+      assert_equal [post], Post.order(:published, :published_at).to_a
+      assert_equal [[true, Time.utc(2026, 1, 2)]], Post.pluck(:published, :published_at)
+    ensure
+      Post.fallbacks_for_empty_translations = nil
+    end
+
     it "doesn't change the relation it orders" do
       relation = Product.all
       relation.order(:name)

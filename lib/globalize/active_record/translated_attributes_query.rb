@@ -10,6 +10,21 @@ module Globalize
       end
     end
 
+    # A translated column's value as selected for ordering, so that counting
+    # the relation can leave it out.
+    class TranslatedOrderSelection < Arel::Nodes::As; end
+
+    # A function over a translated column, which pluck casts with the
+    # column's type as it would the column itself.
+    class TranslatedValue < Arel::Nodes::NamedFunction
+      attr_reader :type_caster
+
+      def initialize(name, expressions, type_caster)
+        super(name, expressions)
+        @type_caster = type_caster
+      end
+    end
+
     module TranslatedAttributesQuery
       def where(opts = :chain, *rest)
         if opts == :chain
@@ -73,7 +88,12 @@ module Globalize
 
       def calculate(*args)
         column_name = args[1]
-        if respond_to?(:translated_attribute_names) && translated_column?(column_name)
+        if args[0].to_s == "count" && column_name.nil? && select_values.any?(TranslatedOrderSelection)
+          relation = spawn
+          relation.select_values -= relation.select_values.grep(TranslatedOrderSelection)
+          relation.select_values -= [arel_table[Arel.star]] if relation.select_values == [arel_table[Arel.star]]
+          relation.calculate(*args)
+        elsif respond_to?(:translated_attribute_names) && translated_column?(column_name)
           args[1] = translated_column_name(column_name)
           join_translations.calculate(*args)
         else
@@ -129,14 +149,14 @@ module Globalize
           selected = translated_column_name(column)
         else
           value = fallback_translation_value(column)
-          selected = Arel::Nodes::As.new(value, Arel.sql(connection.quote_column_name("#{column}_in_fallbacks")))
+          selected = TranslatedOrderSelection.new(value, Arel.sql(connection.quote_column_name(column)))
         end
 
         # Select the value too: Postgres only orders a distinct query by the
         # expressions it selects, and filtering on translations makes it distinct.
         if select_values.empty?
           self.select_values = [arel_table[Arel.star], selected]
-        else
+        elsif !select_values.include?(selected)
           self.select_values += [selected]
         end
 
@@ -147,17 +167,19 @@ module Globalize
       # the current locale's fallbacks that is present. Each fallback locale's
       # translation is joined separately, so every record stays one row.
       def fallback_translation_value(column)
+        type = translation_class.type_for_attribute(column)
+        # Only text can be empty: comparing other types with '' is an error on
+        # some databases.
+        blank_as_null = fallbacks_for_empty_translations? &&
+          %i[string text].include?(translation_class.columns_hash[column.to_s]&.type)
+
         values = Globalize.fallbacks.map do |locale|
           value = fallback_translation_table(locale)[column]
-          if fallbacks_for_empty_translations?
-            Arel::Nodes::NamedFunction.new("NULLIF", [value, Arel::Nodes.build_quoted("")])
-          else
-            value
-          end
+          blank_as_null ? TranslatedValue.new("NULLIF", [value, Arel::Nodes.build_quoted("")], type) : value
         end
 
         require_fallback_translation
-        values.one? ? values.first : Arel::Nodes::NamedFunction.new("COALESCE", values)
+        values.one? ? values.first : TranslatedValue.new("COALESCE", values, type)
       end
 
       # Leave out records with no translation in any fallback locale, as an
