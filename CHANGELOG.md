@@ -1,5 +1,9 @@
 # Globalize Changelog
 
+## Unreleased
+
+* Return each record once from `order`, `reorder` and `pluck` on a translated column when a record has translations in more than one fallback locale, and order by the translation each record shows [#797](https://github.com/globalize/globalize/issues/797) by [Philip Arndt](https://github.com/parndt)
+
 ## 8.0.0 (2026-12-21)
 
 * Remove support for Rails versions lower than 8.0 and Ruby versions lower than 3.4 [#849](https://github.com/globalize/globalize/pull/849) by [Jonas S](https://github.com/rocket-turtle) and [Philip Arndt](https://github.com/parndt)

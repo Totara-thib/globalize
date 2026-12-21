@@ -30,16 +30,18 @@ module Globalize
       end
 
       def order(opts, *rest)
-        if respond_to?(:translated_attribute_names) && parsed = parse_translated_order(opts)
-          join_translations super(parsed)
+        relation = spawn
+        if respond_to?(:translated_attribute_names) && parsed = relation.send(:parse_translated_order, opts)
+          relation.order!(*parsed)
         else
           super
         end
       end
 
       def reorder(opts, *rest)
-        if respond_to?(:translated_attribute_names) && parsed = parse_translated_order(opts)
-          join_translations super(parsed)
+        relation = spawn
+        if respond_to?(:translated_attribute_names) && parsed = relation.send(:parse_translated_order, opts)
+          relation.reorder!(*parsed)
         else
           super
         end
@@ -80,8 +82,14 @@ module Globalize
       end
 
       def pluck(*column_names)
-        if respond_to?(:translated_attribute_names) && parsed = parse_translated_columns(column_names)
-          join_translations.pluck(*parsed)
+        if respond_to?(:translated_attribute_names) && joins_values.include?(:translations) && parsed = parse_translated_columns(column_names)
+          super(*parsed)
+        elsif respond_to?(:translated_attribute_names) && (column_names.flatten & translated_attribute_names).present?
+          relation = spawn
+          columns = column_names.flatten.map do |column|
+            translated_column?(column) ? relation.send(:fallback_translation_value, column) : column
+          end
+          relation.pluck(*columns)
         else
           super
         end
@@ -114,17 +122,65 @@ module Globalize
           return self.arel_table[column].send(direction)
         end
 
-        full_column = translated_column_name(column)
-
-        # Inject `full_column` to the select values to avoid
-        # PG::InvalidColumnReference errors with distinct queries on Postgres
-        if select_values.empty?
-          self.select_values = [self.arel_table[Arel.star], full_column]
+        # A query that has joined translations, such as to filter on them, is
+        # already down to the rows it wants, so order by the joined value.
+        if joins_values.include?(:translations)
+          value = translation_class.arel_table[column]
+          selected = translated_column_name(column)
         else
-          self.select_values << full_column
+          value = fallback_translation_value(column)
+          selected = Arel::Nodes::As.new(value, Arel.sql(connection.quote_column_name("#{column}_in_fallbacks")))
         end
 
-        translation_class.arel_table[column].send(direction)
+        # Select the value too: Postgres only orders a distinct query by the
+        # expressions it selects, and filtering on translations makes it distinct.
+        if select_values.empty?
+          self.select_values = [arel_table[Arel.star], selected]
+        else
+          self.select_values += [selected]
+        end
+
+        value.send(direction)
+      end
+
+      # The value of a translated column that a record shows: the first one in
+      # the current locale's fallbacks that is present. Each fallback locale's
+      # translation is joined separately, so every record stays one row.
+      def fallback_translation_value(column)
+        values = Globalize.fallbacks.map do |locale|
+          value = fallback_translation_table(locale)[column]
+          if fallbacks_for_empty_translations?
+            Arel::Nodes::NamedFunction.new("NULLIF", [value, Arel::Nodes.build_quoted("")])
+          else
+            value
+          end
+        end
+
+        require_fallback_translation
+        values.one? ? values.first : Arel::Nodes::NamedFunction.new("COALESCE", values)
+      end
+
+      # Leave out records with no translation in any fallback locale, as an
+      # inner join to them would, so where they sort doesn't depend on how the
+      # database orders NULLs.
+      def require_fallback_translation
+        joined = Globalize.fallbacks.map { |locale| fallback_translation_table(locale)[:locale].not_eq(nil) }
+        condition = Arel::Nodes::Grouping.new(joined.inject { |any, other| any.or(other) })
+        where!(condition) unless where_clause.send(:predicates).include?(condition)
+      end
+
+      def fallback_translation_table(locale)
+        table = translation_class.arel_table.alias("#{translations_table_name}_#{locale.to_s.underscore}")
+        return table if joins_values.any? { |join| join.is_a?(Arel::Nodes::OuterJoin) && join.left == table }
+
+        reflection = reflect_on_association(:translations)
+        conditions = Array(reflection.foreign_key).zip(Array(reflection.active_record_primary_key)).map do |foreign_key, primary_key|
+          table[foreign_key].eq(arel_table[primary_key])
+        end
+        conditions << table[:locale].eq(locale.to_s)
+
+        self.joins_values += [Arel::Nodes::OuterJoin.new(table, Arel::Nodes::On.new(Arel::Nodes::And.new(conditions)))]
+        table
       end
 
       def parse_translated_order(opts)
@@ -136,11 +192,9 @@ module Globalize
           return nil unless opts.find { |col, dir| translated_column?(col) }
 
           # Build order arel nodes for translateds and untranslateds statements
-          ordering = opts.map do |column, direction|
+          opts.map do |column, direction|
             arel_translated_order_node(column, direction)
           end
-
-          order(ordering).order_values
         when Symbol
           parse_translated_order({ opts => :asc })
         when Array

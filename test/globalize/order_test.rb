@@ -52,5 +52,63 @@ class OrderTest < Minitest::Spec
       assert_equal @first_product.name, premier_product.name, 'products should be the same record as shown by their default name'
       assert_equal @first_product, premier_product, 'returned product records should have the same ID from the products table'
     end
+
+    it "returns each record once when it has a translation in more than one fallback locale" do
+      with_locale(:it) { @first_product.update!(name: 'primo') }
+
+      assert_equal [@first_product, @second_product], Product.order(:name).to_a
+      assert_equal [@second_product, @first_product], Product.order(name: :desc).to_a
+    end
+
+    it "orders by the translation each record shows, not by any fallback's" do
+      with_locale(:it) { @first_product.update!(name: 'zzz') }
+
+      assert_equal %w(first secondo), Product.order(:name).map(&:name)
+    end
+
+    it "leaves out records without a translation in any fallback locale" do
+      with_locale(:fr) { Product.create!(name: 'premier') }
+
+      assert_equal [@first_product, @second_product], Product.order(:name).to_a
+      assert_equal %w(first secondo), Product.order(:name).pluck(:name)
+    end
+
+    it "orders by a translated column alongside another ordering" do
+      with_locale(:it) { @first_product.update!(name: 'primo') }
+
+      assert_equal [@second_product, @first_product], Product.order(:name).reorder(name: :desc).to_a
+      assert_equal [@first_product, @second_product], Product.order(:name, :id).to_a
+    end
+
+    it "orders a query that also filters on a translated column" do
+      with_locale(:it) { @first_product.update!(name: 'primo') }
+
+      assert_equal [@first_product], Product.where(name: 'first').order(:name).to_a
+      assert_equal [@first_product], Product.order(:name).where(name: 'first').to_a
+    end
+
+    it "plucks each record's translation once" do
+      with_locale(:it) { @first_product.update!(name: 'primo') }
+
+      assert_equal %w(first secondo), Product.order(:name).pluck(:name)
+      assert_equal [[@first_product.id, 'first'], [@second_product.id, 'secondo']], Product.order(:id).pluck(:id, :name)
+    end
+
+    it "falls back past blank translations when the model does" do
+      blank = with_locale(:en) { Task.create!(name: '') }
+      with_locale(:it) { blank.update!(name: 'aaa') }
+      named = with_locale(:en) { Task.create!(name: 'bbb') }
+
+      assert_equal [blank, named], Task.order(:name).to_a
+      assert_equal %w(aaa bbb), Task.order(:name).pluck(:name)
+    end
+
+    it "doesn't change the relation it orders" do
+      relation = Product.all
+      relation.order(:name)
+
+      assert_empty relation.joins_values
+      assert_empty relation.select_values
+    end
   end
 end

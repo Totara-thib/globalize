@@ -103,7 +103,8 @@ class TranslatedAttributesQueryTest < Minitest::Spec
 
         it 'returns relation that includes translated attribute' do
           @order = Post.send(method, :title)
-          assert_equal [:translations], @order.joins_values
+          assert_match(/LEFT OUTER JOIN/, @order.to_sql)
+          refute_match(/DISTINCT/, @order.to_sql)
         end
       end
 
@@ -172,7 +173,8 @@ class TranslatedAttributesQueryTest < Minitest::Spec
 
         it 'returns relation that includes translated attribute' do
           @order = Post.send(method, :title, :id)
-          assert_equal [:translations], @order.joins_values
+          assert_match(/LEFT OUTER JOIN/, @order.to_sql)
+          refute_match(/DISTINCT/, @order.to_sql)
         end
       end
     end
