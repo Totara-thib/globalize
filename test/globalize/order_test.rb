@@ -134,6 +134,16 @@ class OrderTest < Minitest::Spec
       assert_equal %w(aaa first), Product.order(:name).pluck(:name)
     end
 
+    it "orders by a translation in a locale with characters that aren't valid in a name" do
+      locale = %q{en.x"; --}
+      odd = with_locale(locale) { Product.create!(name: 'odd') }
+
+      with_locale(locale) do
+        assert_equal [odd], Product.order(:name).to_a
+        assert_equal %w(odd), Product.order(:name).pluck(:name)
+      end
+    end
+
     it "plucks typed translated columns as their types" do
       published_at = Time.utc(2026, 1, 2, 3, 4, 5)
       post = with_locale(:it) { Post.create!(title: 'titolo', published: true, published_at:) }

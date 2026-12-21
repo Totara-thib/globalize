@@ -1,3 +1,5 @@
+require "digest"
+
 module Globalize
   module ActiveRecord
     class TranslatedAttributesWhereChain < ::ActiveRecord::QueryMethods::WhereChain
@@ -192,7 +194,10 @@ module Globalize
       end
 
       def fallback_translation_table(locale)
-        table = translation_class.arel_table.alias("#{translations_table_name}_#{locale.to_s.underscore}")
+        # Name the alias after a digest of the locale, not the locale itself:
+        # the locale can come from a request, and a digest keeps the name to
+        # safe characters and within database identifier limits.
+        table = translation_class.arel_table.alias("#{translations_table_name}_#{Digest::SHA256.hexdigest(locale.to_s)[0, 8]}")
         return table if joins_values.any? { |join| join.is_a?(Arel::Nodes::OuterJoin) && join.left == table }
 
         reflection = reflect_on_association(:translations)
